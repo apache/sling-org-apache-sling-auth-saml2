@@ -84,8 +84,9 @@ public @interface AuthenticationHandlerSAML2Config {
     boolean saml2SPEnabled() default false;
 
     @AttributeDefinition(
-            name = "Sign and Encrypt Assertions",
-            description = "Highly Recommended for security",
+            name = "Require Encrypted Assertions",
+            description = "Require encrypted assertions and configure the SP key pair. "
+                    + "Assertions must always be signed by the configured IdP, even when encryption is disabled.",
             type = AttributeType.BOOLEAN )
     boolean saml2SPEncryptAndSign() default false;
 
@@ -99,7 +100,7 @@ public @interface AuthenticationHandlerSAML2Config {
     String jksStorePassword() default "";
 
     @AttributeDefinition(name = "IDP Signing Certificate Alias",
-        description="Alias of certificate to be used when verifying Identity Provider signature")
+        description="Required when SAML2 is enabled: alias of the trusted Identity Provider signing certificate")
     String idpCertAlias() default "";
 
     @AttributeDefinition(name = "SP Keystore Alias",

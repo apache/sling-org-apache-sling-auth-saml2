@@ -148,12 +148,19 @@ public class AuthenticationHandlerSAML2Impl extends AbstractSamlHandler implemen
         this.setConfigs(config);
         final File tokenFile = getTokenFile(componentContext.getBundleContext());
         initializeTokenStore(tokenFile);
-        if (this.getSaml2SPEncryptAndSign()) {
-            //      set encryption keys
+        this.idpVerificationCert = null;
+        this.spKeypair = null;
+        if (this.getSaml2SPEnabled()) {
+            if (this.getJksFileLocation().trim().isEmpty() || this.getIdpCertAlias().trim().isEmpty()) {
+                throw new IllegalStateException("An IdP signing certificate is required when SAML2 is enabled");
+            }
             this.idpVerificationCert = VerifySignatureCredentials.getCredential(
                     this.getJksFileLocation(),
                     this.getJksStorePassword().toCharArray(),
                     this.getIdpCertAlias());
+        }
+        if (this.getSaml2SPEncryptAndSign()) {
+            //      set encryption keys
             this.spKeypair = KeyPairCredentials.getCredential(
                     this.getJksFileLocation(),
                     this.getJksStorePassword().toCharArray(),
@@ -237,12 +244,23 @@ public class AuthenticationHandlerSAML2Impl extends AbstractSamlHandler implemen
         if (relayStateIsOk) {
             Response response = (Response) messageContext.getMessage();
             if (this.getSaml2SPEncryptAndSign()) {
+                if (response.getEncryptedAssertions().size() != 1 || !response.getAssertions().isEmpty()) {
+                    return AuthenticationInfo.FAIL_AUTH;
+                }
                 EncryptedAssertion encryptedAssertion = response.getEncryptedAssertions().get(0);
                 assertion = decryptAssertion(encryptedAssertion);
-                verifyAssertionSignature(assertion);
             } else {
                 // Not using encryption
+                if (response.getAssertions().size() != 1 || !response.getEncryptedAssertions().isEmpty()) {
+                    return AuthenticationInfo.FAIL_AUTH;
+                }
                 assertion = response.getAssertions().get(0);
+            }
+            try {
+                verifyAssertionSignature(assertion);
+            } catch (SAML2RuntimeException e) {
+                logger.warn("SAML Assertion signature validation failed");
+                return AuthenticationInfo.FAIL_AUTH;
             }
             if (validateSaml2Conditions(httpServletRequest, assertion)) {
                 logger.debug("Decrypted Assertion: ");
@@ -442,6 +460,9 @@ public class AuthenticationHandlerSAML2Impl extends AbstractSamlHandler implemen
     }
 
     private void verifyAssertionSignature(final Assertion assertion) {
+        if (this.getIdpVerificationCert() == null) {
+            throw new SAML2RuntimeException("No trusted IdP signing certificate is configured");
+        }
         if (!assertion.isSigned()) {
             logger.error("Halting");
             throw new SAML2RuntimeException("The SAML Assertion was not signed!");

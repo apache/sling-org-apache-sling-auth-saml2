@@ -59,12 +59,37 @@ import javax.jcr.Session;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
+import javax.xml.XMLConstants;
+import javax.xml.crypto.dsig.CanonicalizationMethod;
+import javax.xml.crypto.dsig.DigestMethod;
+import javax.xml.crypto.dsig.Reference;
+import javax.xml.crypto.dsig.SignedInfo;
+import javax.xml.crypto.dsig.Transform;
+import javax.xml.crypto.dsig.XMLSignatureFactory;
+import javax.xml.crypto.dsig.dom.DOMSignContext;
+import javax.xml.crypto.dsig.spec.C14NMethodParameterSpec;
+import javax.xml.crypto.dsig.spec.TransformParameterSpec;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.security.KeyStore;
+import java.security.PrivateKey;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import static org.apache.sling.auth.core.spi.AuthenticationHandler.REQUEST_LOGIN_PARAMETER;
@@ -216,9 +241,9 @@ public class SamlHandlerIT extends TestSupport {
                 .put("syncAttrs", new String[]{"urn:oid:2.5.4.4=./profile/surname","urn:oid:2.5.4.42=./profile/givenName","phone=./profile/phone","urn:oid:1.2.840.113549.1.9.1=./profile/email"})
                 .put("saml2SPEnabled", true)
                 .put("saml2SPEncryptAndSign", false)
-                .put("jksFileLocation", "")
-                .put("jksStorePassword", "")
-                .put("idpCertAlias","")
+                .put("jksFileLocation", "./src/test/resources/exampleSaml2.jks")
+                .put("jksStorePassword", "password")
+                .put("idpCertAlias", IDP_ALIAS)
                 .put("spKeysAlias","")
                 .put("spKeysPassword","")
                 .asOption(),
@@ -425,7 +450,7 @@ public class SamlHandlerIT extends TestSupport {
     }
 
     @Test
-    public void test_goodLogin() throws IOException, RepositoryException {
+    public void test_goodLogin() throws Exception {
         userManager.createGroup("all_tenants");
         userManager.createGroup("pcms-authors");
         session.save();
@@ -469,7 +494,7 @@ public class SamlHandlerIT extends TestSupport {
         assertNull(userManager.getAuthorizable("authors"));
     }
 
-    String buildAuthResponse(){
+    String buildAuthResponse() throws Exception {
         LocalDateTime dateTime = LocalDateTime.now();
         LocalDateTime notBefore = LocalDateTime.now().minusSeconds(3);
         LocalDateTime notOnOrAfter = LocalDateTime.now().plusMinutes(5);
@@ -504,6 +529,41 @@ public class SamlHandlerIT extends TestSupport {
                 session +
                 sessionNotOnOrAfter +
                 samlResp5;
-        return Base64.getEncoder().encodeToString(preEncoding.getBytes());
+        DocumentBuilderFactory builders = DocumentBuilderFactory.newInstance();
+        builders.setNamespaceAware(true);
+        builders.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        builders.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        builders.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        builders.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        Document document = builders.newDocumentBuilder().parse(
+                new ByteArrayInputStream(preEncoding.getBytes(StandardCharsets.UTF_8)));
+        String samlNamespace = "urn:oasis:names:tc:SAML:2.0:assertion";
+        Element assertion = (Element) document.getElementsByTagNameNS(samlNamespace, "Assertion").item(0);
+        KeyStore keys = KeyStore.getInstance(KeyStore.getDefaultType());
+        try (InputStream input = Files.newInputStream(Paths.get("./src/test/resources/exampleSaml2.jks"))) {
+            keys.load(input, "password".toCharArray());
+        }
+        PrivateKey signingKey = (PrivateKey) keys.getKey(IDP_ALIAS + "key", "password".toCharArray());
+        XMLSignatureFactory signatures = XMLSignatureFactory.getInstance("DOM");
+        Reference reference = signatures.newReference("#" + assertion.getAttribute("ID"),
+                signatures.newDigestMethod(DigestMethod.SHA256, null),
+                Arrays.asList(signatures.newTransform(Transform.ENVELOPED, (TransformParameterSpec) null),
+                        signatures.newTransform(CanonicalizationMethod.EXCLUSIVE, (TransformParameterSpec) null)),
+                null, null);
+        SignedInfo signedInfo = signatures.newSignedInfo(
+                signatures.newCanonicalizationMethod(CanonicalizationMethod.EXCLUSIVE, (C14NMethodParameterSpec) null),
+                signatures.newSignatureMethod("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", null),
+                Collections.singletonList(reference));
+        DOMSignContext signing = new DOMSignContext(signingKey, assertion,
+                assertion.getElementsByTagNameNS(samlNamespace, "Subject").item(0));
+        signing.setIdAttributeNS(assertion, null, "ID");
+        signatures.newXMLSignature(signedInfo, null).sign(signing);
+        TransformerFactory transformers = TransformerFactory.newInstance();
+        transformers.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        transformers.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        transformers.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+        StringWriter signedResponse = new StringWriter();
+        transformers.newTransformer().transform(new DOMSource(document), new StreamResult(signedResponse));
+        return Base64.getEncoder().encodeToString(signedResponse.toString().getBytes(StandardCharsets.UTF_8));
     }
 }

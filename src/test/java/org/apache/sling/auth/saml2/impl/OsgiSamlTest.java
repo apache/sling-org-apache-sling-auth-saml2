@@ -24,11 +24,14 @@ import org.apache.sling.api.SlingHttpServletRequest;
 import org.apache.sling.api.resource.Resource;
 import org.apache.sling.api.resource.ResourceResolverFactory;
 import org.apache.sling.auth.saml2.Helpers;
+import org.apache.sling.auth.saml2.AuthenticationHandlerSAML2Config;
 import org.apache.sling.auth.saml2.SAML2RuntimeException;
 import org.apache.sling.auth.saml2.Saml2User;
 import org.apache.sling.auth.saml2.Saml2UserMgtService;
 import org.apache.sling.auth.saml2.sp.KeyPairCredentials;
 import org.apache.sling.auth.saml2.sp.VerifySignatureCredentials;
+import org.apache.sling.auth.core.spi.AuthenticationInfo;
+import org.apache.jackrabbit.api.security.user.User;
 import org.apache.sling.testing.mock.osgi.MockOsgi;
 import org.apache.sling.testing.mock.osgi.junit.OsgiContext;
 import org.bouncycastle.cert.CertIOException;
@@ -41,6 +44,8 @@ import org.mockito.Mockito;
 import org.opensaml.core.config.InitializationException;
 import org.opensaml.core.xml.XMLObjectBuilder;
 import org.opensaml.core.xml.config.XMLObjectProviderRegistrySupport;
+import org.opensaml.core.xml.io.Marshaller;
+import org.opensaml.core.xml.util.XMLObjectSupport;
 import org.opensaml.core.xml.schema.XSString;
 import org.opensaml.messaging.context.MessageContext;
 import org.opensaml.saml.common.SAMLVersion;
@@ -53,18 +58,36 @@ import org.opensaml.saml.saml2.core.AuthnRequest;
 import org.opensaml.saml.saml2.core.Issuer;
 import org.opensaml.saml.saml2.core.NameIDPolicy;
 import org.opensaml.saml.saml2.core.Response;
+import org.opensaml.saml.saml2.core.Subject;
+import org.opensaml.saml.saml2.core.SubjectConfirmation;
+import org.opensaml.saml.saml2.core.SubjectConfirmationData;
+import org.opensaml.saml.saml2.core.Status;
+import org.opensaml.saml.saml2.core.StatusCode;
+import org.opensaml.saml.saml2.encryption.Encrypter;
+import org.opensaml.xmlsec.encryption.support.DataEncryptionParameters;
+import org.opensaml.xmlsec.encryption.support.KeyEncryptionParameters;
+import org.opensaml.xmlsec.encryption.support.EncryptionConstants;
+import org.opensaml.xmlsec.signature.Signature;
+import org.opensaml.xmlsec.signature.support.SignatureConstants;
+import org.opensaml.xmlsec.signature.support.Signer;
+import net.shibboleth.utilities.java.support.xml.SerializeSupport;
 import org.opensaml.saml.saml2.metadata.Endpoint;
 import org.opensaml.security.credential.Credential;
 import org.opensaml.security.x509.BasicX509Credential;
 import org.osgi.framework.BundleContext;
+import org.osgi.service.component.ComponentContext;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
+import javax.servlet.http.HttpSession;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateException;
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Dictionary;
 import java.util.Hashtable;
 import static org.apache.sling.auth.core.spi.AuthenticationHandler.REQUEST_LOGIN_PARAMETER;
@@ -305,6 +328,181 @@ public class OsgiSamlTest {
                     "bad password".toCharArray(),
                     saml2handlerJKS.getIdpCertAlias()
             );
+    }
+
+    @Test
+    public void test_signature_required_with_and_without_encryption() throws Exception {
+        for (boolean encrypted : new boolean[]{false, true}) {
+            AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
+            HttpServletRequest request = loginRequest(handler, samlResponse(handler, null, false));
+            assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(request, Mockito.mock(HttpServletResponse.class)));
+            Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+        }
+    }
+
+    @Test
+    public void test_wrong_signing_key_rejected_with_and_without_encryption() throws Exception {
+        for (boolean encrypted : new boolean[]{false, true}) {
+            AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
+            HttpServletRequest request = loginRequest(handler, samlResponse(handler, saml2handlerJKS.getSpKeypair(), false));
+            assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(request, Mockito.mock(HttpServletResponse.class)));
+            Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+        }
+    }
+
+    @Test
+    public void test_tampered_signature_rejected_with_and_without_encryption() throws Exception {
+        Credential signingKey = idpSigningKey();
+        for (boolean encrypted : new boolean[]{false, true}) {
+            AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
+            HttpServletRequest request = loginRequest(handler, samlResponse(handler, signingKey, true));
+            assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(request, Mockito.mock(HttpServletResponse.class)));
+            Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+        }
+    }
+
+    @Test
+    public void test_signed_assertion_accepted_with_and_without_encryption() throws Exception {
+        Credential signingKey = idpSigningKey();
+        for (boolean encrypted : new boolean[]{false, true}) {
+            AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
+            HttpServletRequest request = loginRequest(handler, samlResponse(handler, signingKey, false));
+            AuthenticationInfo info = handler.extractCredentials(request, Mockito.mock(HttpServletResponse.class));
+            assertNotNull(info);
+            assertEquals("test-user", info.getUser());
+            Mockito.verify(handler).doUserManagement(Mockito.any(Assertion.class));
+        }
+    }
+
+    @Test
+    public void test_missing_or_multiple_assertions_rejected() throws Exception {
+        Credential signingKey = idpSigningKey();
+        for (boolean encrypted : new boolean[]{false, true}) {
+            AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
+            Response empty = Helpers.buildSAMLObject(Response.class);
+            assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
+                    loginRequest(handler, empty), Mockito.mock(HttpServletResponse.class)));
+            Response multiple = samlResponse(handler, signingKey, false);
+            if (encrypted) {
+                multiple.getEncryptedAssertions().add(XMLObjectSupport.cloneXMLObject(multiple.getEncryptedAssertions().get(0)));
+            } else {
+                multiple.getAssertions().add(XMLObjectSupport.cloneXMLObject(multiple.getAssertions().get(0)));
+            }
+            assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
+                    loginRequest(handler, multiple), Mockito.mock(HttpServletResponse.class)));
+            Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+        }
+    }
+
+    @Test(expected = IllegalStateException.class)
+    public void test_enabled_handler_requires_verification_certificate() throws Exception {
+        AuthenticationHandlerSAML2Config config = (AuthenticationHandlerSAML2Config) Proxy.newProxyInstance(
+                AuthenticationHandlerSAML2Config.class.getClassLoader(),
+                new Class<?>[]{AuthenticationHandlerSAML2Config.class},
+                (proxy, method, args) -> method.getName().equals("saml2SPEnabled") ? true : method.getDefaultValue());
+        ComponentContext context = Mockito.mock(ComponentContext.class);
+        when(context.getBundleContext()).thenReturn(osgiContext.bundleContext());
+        new AuthenticationHandlerSAML2Impl().activate(config, context);
+    }
+
+    @Test(expected = SAML2RuntimeException.class)
+    public void test_missing_idp_certificate_rejected() {
+        VerifySignatureCredentials.getCredential(JKSHelper.KEYSTORE_TEST_PATH,
+                JKSHelper.KEYSTORE_TEST_PASSWORD, "missing");
+    }
+
+    private Credential idpSigningKey() {
+        return KeyPairCredentials.getCredential(JKSHelper.KEYSTORE_TEST_PATH,
+                JKSHelper.KEYSTORE_TEST_PASSWORD, JKSHelper.IDP_ALIAS + "key", JKSHelper.KEYSTORE_TEST_PASSWORD);
+    }
+
+    private AuthenticationHandlerSAML2Impl loginHandler(boolean encrypted) throws Exception {
+        Dictionary<String, Object> props = new Hashtable<>();
+        props.put("saml2SPEnabled", true);
+        props.put("saml2SPEncryptAndSign", encrypted);
+        props.put("jksFileLocation", JKSHelper.KEYSTORE_TEST_PATH);
+        props.put("jksStorePassword", new String(JKSHelper.KEYSTORE_TEST_PASSWORD));
+        props.put("idpCertAlias", JKSHelper.IDP_ALIAS);
+        if (encrypted) {
+            props.put("spKeysAlias", JKSHelper.SP_ALIAS);
+            props.put("spKeysPassword", new String(JKSHelper.SP_TEST_PASSWORD));
+        }
+        AuthenticationHandlerSAML2Impl handler = Mockito.spy(new AuthenticationHandlerSAML2Impl());
+        osgiContext.registerInjectActivateService(handler, props);
+        Mockito.doNothing().when(handler).doClassloading();
+        User user = Mockito.mock(User.class);
+        when(user.getID()).thenReturn("test-user");
+        Mockito.doReturn(user).when(handler).doUserManagement(Mockito.any(Assertion.class));
+        return handler;
+    }
+
+    private HttpServletRequest loginRequest(AuthenticationHandlerSAML2Impl handler, Response response) throws Exception {
+        String sessionAttribute = handler.getSaml2SessionAttr();
+        String acsPath = handler.getAcsPath();
+        Marshaller marshaller = XMLObjectProviderRegistrySupport.getMarshallerFactory().getMarshaller(response);
+        String xml = SerializeSupport.nodeToString(marshaller.marshall(response));
+        HttpSession session = Mockito.mock(HttpSession.class);
+        when(session.getAttribute(sessionAttribute)).thenReturn("relay-state");
+        when(session.getAttribute(AbstractSamlHandler.SAML2_REQUEST_ID)).thenReturn("_request");
+        HttpServletRequest request = Mockito.mock(HttpServletRequest.class);
+        when(request.getSession(false)).thenReturn(session);
+        when(request.getSession()).thenReturn(session);
+        when(request.getRequestURI()).thenReturn(acsPath);
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getParameter("RelayState")).thenReturn("relay-state");
+        when(request.getParameter("SAMLResponse")).thenReturn(
+                Base64.getEncoder().encodeToString(xml.getBytes(StandardCharsets.UTF_8)));
+        return request;
+    }
+
+    private Response samlResponse(AuthenticationHandlerSAML2Impl handler, Credential signingKey, boolean tampered)
+            throws Exception {
+        Assertion assertion = Helpers.buildSAMLObject(Assertion.class);
+        assertion.setID("_assertion");
+        assertion.setIssueInstant(Instant.now());
+        Subject subject = Helpers.buildSAMLObject(Subject.class);
+        SubjectConfirmation confirmation = Helpers.buildSAMLObject(SubjectConfirmation.class);
+        confirmation.setMethod(SubjectConfirmation.METHOD_BEARER);
+        SubjectConfirmationData data = Helpers.buildSAMLObject(SubjectConfirmationData.class);
+        data.setInResponseTo("_request");
+        data.setRecipient(handler.getACSURL());
+        data.setNotOnOrAfter(Instant.now().plusSeconds(120));
+        confirmation.setSubjectConfirmationData(data);
+        subject.getSubjectConfirmations().add(confirmation);
+        assertion.setSubject(subject);
+        if (signingKey != null) {
+            Signature signature = Helpers.buildSAMLObject(Signature.class);
+            signature.setSigningCredential(signingKey);
+            signature.setSignatureAlgorithm(SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256);
+            signature.setCanonicalizationAlgorithm(SignatureConstants.ALGO_ID_C14N_EXCL_OMIT_COMMENTS);
+            assertion.setSignature(signature);
+            XMLObjectSupport.marshall(assertion);
+            Signer.signObject(signature);
+            if (tampered) {
+                assertion.getDOM().setAttribute("IssueInstant", Instant.now().minusSeconds(10).toString());
+            }
+        }
+        Response response = Helpers.buildSAMLObject(Response.class);
+        response.setID("_response");
+        response.setIssueInstant(Instant.now());
+        Status status = Helpers.buildSAMLObject(Status.class);
+        StatusCode code = Helpers.buildSAMLObject(StatusCode.class);
+        code.setValue(StatusCode.SUCCESS);
+        status.setStatusCode(code);
+        response.setStatus(status);
+        if (handler.getSaml2SPEncryptAndSign()) {
+            DataEncryptionParameters encryption = new DataEncryptionParameters();
+            encryption.setAlgorithm(EncryptionConstants.ALGO_ID_BLOCKCIPHER_AES256);
+            KeyEncryptionParameters keyEncryption = new KeyEncryptionParameters();
+            keyEncryption.setEncryptionCredential(handler.getSpKeypair());
+            keyEncryption.setAlgorithm(EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP);
+            Encrypter encrypter = new Encrypter(encryption, keyEncryption);
+            encrypter.setKeyPlacement(Encrypter.KeyPlacement.INLINE);
+            response.getEncryptedAssertions().add(encrypter.encrypt(assertion));
+        } else {
+            response.getAssertions().add(assertion);
+        }
+        return response;
     }
 
 
