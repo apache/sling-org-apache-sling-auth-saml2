@@ -38,6 +38,7 @@ import org.jmock.api.Action;
 import javax.jcr.RepositoryException;
 import javax.servlet.http.HttpSession;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.UnsupportedEncodingException;
 import java.math.BigInteger;
 import java.security.InvalidKeyException;
@@ -122,6 +123,17 @@ public class AuthenticationHandlerSAML2ImplTest {
 
         final TokenStore emptyStore = new TokenStore(additionalTokenFile(), sessionTimeoutMsec, defaultFastSeed);
         assertFalse(emptyStore.isValid(encodedToken));
+    }
+
+    @Test
+    public void saveTokensReplacesExistingFileTest() throws Exception {
+        try (FileOutputStream output = new FileOutputStream(tokenFile)) {
+            output.write(0);
+        }
+        store.saveTokens();
+
+        final TokenStore reloaded = new TokenStore(tokenFile, sessionTimeoutMsec, defaultFastSeed);
+        assertTrue(reloaded.isValid(encodedToken));
     }
 
     @Test
