@@ -375,13 +375,14 @@ public class OsgiSamlTest {
     }
 
     @Test
-    public void test_missing_or_multiple_assertions_rejected() throws Exception {
+    public void test_missing_multiple_or_unexpected_assertion_forms_rejected() throws Exception {
         Credential signingKey = idpSigningKey();
         for (boolean encrypted : new boolean[]{false, true}) {
             AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
             Response empty = Helpers.buildSAMLObject(Response.class);
             assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
                     loginRequest(handler, empty), Mockito.mock(HttpServletResponse.class)));
+            Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
             Response multiple = samlResponse(handler, signingKey, false);
             if (encrypted) {
                 multiple.getEncryptedAssertions().add(XMLObjectSupport.cloneXMLObject(multiple.getEncryptedAssertions().get(0)));
@@ -390,6 +391,22 @@ public class OsgiSamlTest {
             }
             assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
                     loginRequest(handler, multiple), Mockito.mock(HttpServletResponse.class)));
+            Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+
+            Response wrongForm = samlResponse(loginHandler(!encrypted), signingKey, false);
+            assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
+                    loginRequest(handler, wrongForm), Mockito.mock(HttpServletResponse.class)));
+            Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+
+            Response mixed = samlResponse(handler, signingKey, false);
+            if (encrypted) {
+                mixed.getAssertions().add(XMLObjectSupport.cloneXMLObject(wrongForm.getAssertions().get(0)));
+            } else {
+                mixed.getEncryptedAssertions().add(
+                        XMLObjectSupport.cloneXMLObject(wrongForm.getEncryptedAssertions().get(0)));
+            }
+            assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
+                    loginRequest(handler, mixed), Mockito.mock(HttpServletResponse.class)));
             Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
         }
     }
