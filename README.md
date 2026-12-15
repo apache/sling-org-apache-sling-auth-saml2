@@ -62,9 +62,9 @@ Provide a [SAML2 OSGI Configuration](http://localhost:8080/system/console/config
 - saml2SessionAttr=saml2AuthInfo  
 - saml2IDPDestination=http://localhost:8484/idp/profile/SAML2/Rediect/SSO   
 - saml2SPEnabled=true   
-- jksFileLocation=   
-- jksStorePassword=   
-- idpCertAlias=
+- jksFileLocation=./sling/keys/samlSPkeystore.p12
+- jksStorePassword=<keystore-password>
+- idpCertAlias=idpsigningalias
 - spKeysAlias=
 - spKeysPassword=
 ![](src/main/resources/saml2localKeycloak.png)   
@@ -94,6 +94,15 @@ Enter credentials for the user you created. After the user authenticates at the 
 
 
 ## Certificates, SSL, Signing and Encryption  
+Every accepted assertion must be signed by the IdP and verified against the certificate
+selected by `idpCertAlias` in `jksFileLocation`. These settings are required whenever
+`saml2SPEnabled=true`; the handler refuses to activate without a verification certificate.
+Configure the IdP to sign assertions, not only the enclosing Response.
+
+`saml2SPEncryptAndSign` controls whether assertions must also be encrypted. Its default
+of `false` permits signed, unencrypted assertions; it never disables signature verification.
+The SP key pair settings are needed only when encryption is enabled.
+
 This portion discusses encryption which can be very critical for the security of this solution. 
 
 Decide a location on the file system for the Keystores. For example, under the sling folder   

@@ -52,6 +52,9 @@ public class VerifySignatureCredentials extends JksCredentials {
         try {
             KeyStore keyStore = getKeyStore(jksPath, jksPassword);
             X509Certificate cert = (X509Certificate) keyStore.getCertificate(certAlias);
+            if (cert == null) {
+                throw new SAML2RuntimeException("The configured IdP signing certificate was not found");
+            }
             return new BasicX509Credential(cert);
         } catch (java.security.KeyStoreException e) {
             throw new SAML2RuntimeException(e);

@@ -26,6 +26,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.InvalidKeyException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -286,28 +288,29 @@ class TokenStore {
      * Stores the current set of tokens to the token file
      */
     void saveTokens() {
-        try( FileOutputStream fout = new FileOutputStream(tmpTokenFile); DataOutputStream keyOutputStream = new DataOutputStream(fout)) {
-            File parent = tokenFile.getAbsoluteFile().getParentFile();
-            log.info("Token File {} parent {} ", tokenFile, parent);
-            if (!parent.exists()) {
-                parent.mkdirs();
-            }
-            keyOutputStream.writeInt(currentToken);
-            keyOutputStream.writeLong(nextUpdate);
-            for (int i = 0; i < currentTokens.length; i++) {
-                if (currentTokens[i] == null) {
-                    keyOutputStream.writeInt(0);
-                } else {
-                    keyOutputStream.writeInt(1);
-                    byte[] b = currentTokens[i].getEncoded();
-                    keyOutputStream.writeInt(b.length);
-                    keyOutputStream.write(b);
+        try {
+            try (FileOutputStream fout = new FileOutputStream(tmpTokenFile);
+                    DataOutputStream keyOutputStream = new DataOutputStream(fout)) {
+                File parent = tokenFile.getAbsoluteFile().getParentFile();
+                log.info("Token File {} parent {} ", tokenFile, parent);
+                if (!parent.exists()) {
+                    parent.mkdirs();
+                }
+                keyOutputStream.writeInt(currentToken);
+                keyOutputStream.writeLong(nextUpdate);
+                for (int i = 0; i < currentTokens.length; i++) {
+                    if (currentTokens[i] == null) {
+                        keyOutputStream.writeInt(0);
+                    } else {
+                        keyOutputStream.writeInt(1);
+                        byte[] b = currentTokens[i].getEncoded();
+                        keyOutputStream.writeInt(b.length);
+                        keyOutputStream.write(b);
+                    }
                 }
             }
-            boolean renameWorked = tmpTokenFile.renameTo(tokenFile);
-            if(!renameWorked){
-                log.error("renaming token file failed");
-            }
+            // Windows requires the source to be closed before replacing the destination.
+            Files.move(tmpTokenFile.toPath(), tokenFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             log.error("Failed to save cookie keys {}", e.getMessage());
         }
