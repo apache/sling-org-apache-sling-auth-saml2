@@ -28,6 +28,11 @@ such as Keycloak Server or Shibboleth IDP.
 
 ### User Management
 User management is based on the OSGi bundle configuration and SAML2 Assertion    
+  - `saml2userHome` must be an absolute, non-root JCR path without a trailing slash
+    (default `/home/users/saml`). Users are created only below this path. Existing
+    users outside this subtree, administrators, system users and groups are rejected
+    before login or group/profile synchronization. The user-service overload without
+    a home path uses `/home/users/saml`, not the repository's unrestricted default.
   - Upon successful authentication, a user is created
   - The user may be added to a JCR group membership under certain conditions: 
     - This bundle has an OSGI config `saml2groupMembershipAttr` set with the value of the name of the SAML group membership attribute. 
@@ -61,6 +66,7 @@ Provide a [SAML2 OSGI Configuration](http://localhost:8080/system/console/config
 - saml2groupMembershipAttr=  
 - saml2SessionAttr=saml2AuthInfo  
 - saml2IDPDestination=http://localhost:8484/idp/profile/SAML2/Rediect/SSO   
+- saml2IDPEntityID=http://localhost:8484/auth/realms/sling
 - saml2SPEnabled=true   
 - jksFileLocation=./sling/keys/samlSPkeystore.p12
 - jksStorePassword=<keystore-password>
@@ -99,9 +105,24 @@ selected by `idpCertAlias` in `jksFileLocation`. These settings are required whe
 `saml2SPEnabled=true`; the handler refuses to activate without a verification certificate.
 Configure the IdP to sign assertions, not only the enclosing Response.
 
+Set `saml2IDPEntityID` to the IdP's `entityID` from its SAML metadata. This setting
+is mandatory for enabled handlers, including existing deployments. Both the Response
+and signed assertion must have an `Issuer` exactly matching this value. Missing,
+empty or mismatched issuers are rejected before user management. Do not substitute
+`saml2IDPDestination`: that is the SSO endpoint, which may differ from the entity ID.
+
 `saml2SPEncryptAndSign` controls whether assertions must also be encrypted. Its default
 of `false` permits signed, unencrypted assertions; it never disables signature verification.
 The SP key pair settings are needed only when encryption is enabled.
+
+Accepted Responses must have a successful status, the configured ACS URL as
+`Destination`, and `InResponseTo` matching the request ID stored in the session.
+Signed assertions must include unexpired `Conditions` with `NotOnOrAfter`;
+`NotBefore`, when present, must not be in the future. Each `AudienceRestriction`
+must include the configured SP `entityID`. Unsupported condition types are rejected.
+At least one bearer subject confirmation must have the matching ACS recipient and
+request ID, an unexpired `NotOnOrAfter`, and no `NotBefore`. Failed validation
+returns `FAIL_AUTH` without calling user management, whether or not encryption is enabled.
 
 This portion discusses encryption which can be very critical for the security of this solution. 
 
@@ -173,6 +194,7 @@ Note that the SP Keypair is also used to cryptographically sign SAML requests se
 * jksStorePassword="samlStorePassword"
 * path=["https://localhost:8443/"]
 * saml2IDPDestination="http://localhost:8484/auth/realms/sling/protocol/saml"
+* saml2IDPEntityID="http://localhost:8484/auth/realms/sling"
 * saml2LogoutURL="https://sling.apache.org/"
 * saml2SPEnabled=B"true"
 * saml2SPEncryptAndSign=B"true"

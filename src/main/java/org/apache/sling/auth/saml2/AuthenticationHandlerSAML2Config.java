@@ -54,7 +54,8 @@ public @interface AuthenticationHandlerSAML2Config {
     String saml2userIDAttr() default "username";
 
     @AttributeDefinition(name = "Path for SAML2 Users",
-        description="Home path for SAML2 Users")
+        description="Absolute, non-root JCR home path for SAML2 users, without a trailing slash. "
+                + "Existing users outside this subtree, administrators and system users are rejected.")
     String saml2userHome() default "/home/users/saml";
 
     @AttributeDefinition(name = "groupMembership Attribute Name",
@@ -72,6 +73,11 @@ public @interface AuthenticationHandlerSAML2Config {
     @AttributeDefinition(name = "SAML2 IDP Destination",
         description="")
     String saml2IDPDestination() default "http://localhost:8080/idp/profile/SAML2/Redirect/SSO";
+
+    @AttributeDefinition(name = "Identity Provider Entity ID",
+            description="Expected Issuer of SAML Responses and Assertions, as published in the IdP metadata. "
+                    + "Required when SAML2 is enabled; this is not necessarily the IdP SSO destination URL.")
+    String saml2IDPEntityID() default "";
 
     @AttributeDefinition(name = "Logout URL",
             description="Redirect User to this URL when they logout")

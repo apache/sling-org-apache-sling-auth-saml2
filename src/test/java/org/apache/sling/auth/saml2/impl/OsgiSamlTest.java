@@ -54,9 +54,13 @@ import org.opensaml.saml.saml2.core.Assertion;
 import org.opensaml.saml.saml2.core.Attribute;
 import org.opensaml.saml.saml2.core.AttributeStatement;
 import org.opensaml.saml.saml2.core.AttributeValue;
+import org.opensaml.saml.saml2.core.Audience;
+import org.opensaml.saml.saml2.core.AudienceRestriction;
 import org.opensaml.saml.saml2.core.AuthnRequest;
+import org.opensaml.saml.saml2.core.Conditions;
 import org.opensaml.saml.saml2.core.Issuer;
 import org.opensaml.saml.saml2.core.NameIDPolicy;
+import org.opensaml.saml.saml2.core.OneTimeUse;
 import org.opensaml.saml.saml2.core.Response;
 import org.opensaml.saml.saml2.core.Subject;
 import org.opensaml.saml.saml2.core.SubjectConfirmation;
@@ -88,8 +92,11 @@ import java.security.cert.CertificateException;
 import java.time.Instant;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Arrays;
 import java.util.Dictionary;
 import java.util.Hashtable;
+import java.util.List;
+import java.util.function.Consumer;
 import static org.apache.sling.auth.core.spi.AuthenticationHandler.REQUEST_LOGIN_PARAMETER;
 import static org.apache.sling.auth.saml2.Activator.initializeOpenSaml;
 import static org.junit.Assert.assertEquals;
@@ -208,10 +215,13 @@ public class OsgiSamlTest {
 
     @Test
     public void test_authn_request(){
+        Instant before = Instant.now();
         AuthnRequest authnRequest = samlHandler.buildAuthnRequest();
+        Instant after = Instant.now();
         assertNotNull(authnRequest);
         assertEquals(samlHandler.getSaml2IDPDestination(), authnRequest.getDestination());
-        assertTrue(authnRequest.getIssueInstant().isBefore(Instant.now()));
+        assertFalse(authnRequest.getIssueInstant().isBefore(before));
+        assertFalse(authnRequest.getIssueInstant().isAfter(after));
         assertEquals(SAMLConstants.SAML2_POST_BINDING_URI, authnRequest.getProtocolBinding());
         assertEquals(samlHandler.getACSURL(), authnRequest.getAssertionConsumerServiceURL());
         assertTrue(authnRequest.getID().length()==33);
@@ -375,6 +385,133 @@ public class OsgiSamlTest {
     }
 
     @Test
+    public void test_invalid_signed_assertion_conditions_rejected() throws Exception {
+        List<Consumer<Assertion>> invalidAssertions = Arrays.asList(
+                assertion -> assertion.setIssuer(null),
+                assertion -> assertion.getIssuer().setValue(""),
+                assertion -> assertion.getIssuer().setValue("https://other-idp.invalid"),
+                assertion -> assertion.setConditions(null),
+                assertion -> assertion.getConditions().setNotBefore(Instant.now().plusSeconds(60)),
+                assertion -> assertion.getConditions().setNotOnOrAfter(Instant.now()),
+                assertion -> assertion.getConditions().setNotOnOrAfter(null),
+                assertion -> assertion.getConditions().getAudienceRestrictions().clear(),
+                assertion -> assertion.getConditions().getAudienceRestrictions().get(0).getAudiences().clear(),
+                assertion -> assertion.getConditions().getAudienceRestrictions().get(0).getAudiences().get(0)
+                        .setURI("https://other-sp.invalid"),
+                assertion -> assertion.getConditions().getAudienceRestrictions().add(audienceRestriction("other-sp")),
+                assertion -> assertion.getConditions().getConditions().add(Helpers.buildSAMLObject(OneTimeUse.class)),
+                assertion -> assertion.setSubject(null),
+                assertion -> assertion.getSubject().getSubjectConfirmations().clear(),
+                assertion -> assertion.getSubject().getSubjectConfirmations().get(0).setMethod("other-method"),
+                assertion -> assertion.getSubject().getSubjectConfirmations().get(0).setSubjectConfirmationData(null),
+                assertion -> confirmationData(assertion).setNotBefore(Instant.now().plusSeconds(60)),
+                assertion -> confirmationData(assertion).setNotBefore(Instant.now().minusSeconds(60)),
+                assertion -> confirmationData(assertion).setNotOnOrAfter(Instant.now()),
+                assertion -> confirmationData(assertion).setNotOnOrAfter(null),
+                assertion -> confirmationData(assertion).setRecipient("https://other-sp.invalid/acs"),
+                assertion -> confirmationData(assertion).setRecipient(null),
+                assertion -> confirmationData(assertion).setInResponseTo("_other-request"),
+                assertion -> confirmationData(assertion).setInResponseTo(null));
+        Credential signingKey = idpSigningKey();
+        for (boolean encrypted : new boolean[]{false, true}) {
+            AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
+            for (int i = 0; i < invalidAssertions.size(); i++) {
+                Response response = samlResponse(handler, signingKey, false, invalidAssertions.get(i));
+                assertEquals("Invalid assertion case " + i + ", encrypted=" + encrypted,
+                        AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
+                                loginRequest(handler, response), Mockito.mock(HttpServletResponse.class)));
+                Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+            }
+        }
+    }
+
+    @Test
+    public void test_invalid_response_binding_and_status_rejected() throws Exception {
+        List<Consumer<Response>> invalidResponses = Arrays.asList(
+                response -> response.setIssuer(null),
+                response -> response.getIssuer().setValue(""),
+                response -> response.getIssuer().setValue("https://other-idp.invalid"),
+                response -> response.setDestination(null),
+                response -> response.setDestination("https://other-sp.invalid/acs"),
+                response -> response.setInResponseTo(null),
+                response -> response.setInResponseTo("_other-request"),
+                response -> response.setStatus(null),
+                response -> response.getStatus().setStatusCode(null),
+                response -> response.getStatus().getStatusCode().setValue(StatusCode.RESPONDER));
+        Credential signingKey = idpSigningKey();
+        for (boolean encrypted : new boolean[]{false, true}) {
+            AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
+            for (Consumer<Response> invalidResponse : invalidResponses) {
+                Response response = samlResponse(handler, signingKey, false);
+                invalidResponse.accept(response);
+                assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
+                        loginRequest(handler, response), Mockito.mock(HttpServletResponse.class)));
+                Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+            }
+            HttpServletRequest request = loginRequest(handler, samlResponse(handler, signingKey, false));
+            when(request.getSession().getAttribute(AbstractSamlHandler.SAML2_REQUEST_ID)).thenReturn(null);
+            assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
+                    request, Mockito.mock(HttpServletResponse.class)));
+            Mockito.verify(handler, Mockito.never()).doUserManagement(Mockito.any(Assertion.class));
+        }
+    }
+
+    @Test
+    public void test_valid_audience_alternatives_and_bearer_confirmation_accepted() throws Exception {
+        Credential signingKey = idpSigningKey();
+        for (boolean encrypted : new boolean[]{false, true}) {
+            AuthenticationHandlerSAML2Impl handler = loginHandler(encrypted);
+            Response response = samlResponse(handler, signingKey, false, assertion -> {
+                assertion.getConditions().setNotBefore(null);
+                Audience alternative = Helpers.buildSAMLObject(Audience.class);
+                alternative.setURI("https://other-sp.invalid");
+                assertion.getConditions().getAudienceRestrictions().get(0).getAudiences().add(alternative);
+                assertion.getConditions().getAudienceRestrictions().add(audienceRestriction(handler.getEntityID()));
+                SubjectConfirmation invalid = Helpers.buildSAMLObject(SubjectConfirmation.class);
+                invalid.setMethod(SubjectConfirmation.METHOD_BEARER);
+                assertion.getSubject().getSubjectConfirmations().add(0, invalid);
+            });
+            AuthenticationInfo info = handler.extractCredentials(
+                    loginRequest(handler, response), Mockito.mock(HttpServletResponse.class));
+            assertNotNull(info);
+            assertEquals("test-user", info.getUser());
+            Mockito.verify(handler).doUserManagement(Mockito.any(Assertion.class));
+        }
+    }
+
+    @Test
+    public void test_rejected_user_is_not_synchronized_or_authenticated() throws Exception {
+        AuthenticationHandlerSAML2Impl handler = loginHandler(false);
+        Mockito.doReturn(null).when(handler).doUserManagement(Mockito.any(Assertion.class));
+        assertEquals(AuthenticationInfo.FAIL_AUTH, handler.extractCredentials(
+                loginRequest(handler, samlResponse(handler, idpSigningKey(), false)),
+                Mockito.mock(HttpServletResponse.class)));
+
+        Saml2UserMgtService service = Mockito.mock(Saml2UserMgtService.class);
+        when(service.setUp()).thenReturn(true);
+        Dictionary<String, Object> props = new Hashtable<>();
+        props.put("saml2userIDAttr", "username");
+        osgiContext.registerService(Saml2UserMgtService.class, service,
+                java.util.Collections.singletonMap("service.ranking", Integer.MAX_VALUE));
+        AuthenticationHandlerSAML2Impl realHandler = osgiContext.registerInjectActivateService(
+                new AuthenticationHandlerSAML2Impl(), props);
+        Assertion assertion = Helpers.buildSAMLObject(Assertion.class);
+        AttributeStatement statement = Helpers.buildSAMLObject(AttributeStatement.class);
+        Attribute username = Helpers.buildSAMLObject(Attribute.class);
+        username.setName("username");
+        XSString value = valueBuilder.buildObject(AttributeValue.DEFAULT_ELEMENT_NAME, XSString.TYPE_NAME);
+        value.setValue("admin");
+        username.getAttributeValues().add(value);
+        statement.getAttributes().add(username);
+        assertion.getAttributeStatements().add(statement);
+        assertNull(realHandler.doUserManagement(assertion));
+        Mockito.verify(service).getOrCreateSamlUser(Mockito.any(Saml2User.class), Mockito.eq("/home/users/saml"));
+        Mockito.verify(service, Mockito.never()).updateGroupMembership(Mockito.any(Saml2User.class));
+        Mockito.verify(service, Mockito.never()).updateUserProperties(Mockito.any(Saml2User.class));
+        Mockito.verify(service).cleanUp();
+    }
+
+    @Test
     public void test_missing_multiple_or_unexpected_assertion_forms_rejected() throws Exception {
         Credential signingKey = idpSigningKey();
         for (boolean encrypted : new boolean[]{false, true}) {
@@ -422,6 +559,35 @@ public class OsgiSamlTest {
         new AuthenticationHandlerSAML2Impl().activate(config, context);
     }
 
+    @Test
+    public void test_enabled_handler_requires_idp_entity_id() throws Exception {
+        for (boolean encrypted : new boolean[]{false, true}) {
+            for (String issuer : new String[]{null, "", "  "}) {
+                AuthenticationHandlerSAML2Config config = (AuthenticationHandlerSAML2Config) Proxy.newProxyInstance(
+                        AuthenticationHandlerSAML2Config.class.getClassLoader(),
+                        new Class<?>[]{AuthenticationHandlerSAML2Config.class},
+                        (proxy, method, args) -> {
+                            switch (method.getName()) {
+                                case "saml2SPEnabled": return true;
+                                case "saml2SPEncryptAndSign": return encrypted;
+                                case "saml2IDPEntityID": return issuer;
+                                case "jksFileLocation": return JKSHelper.KEYSTORE_TEST_PATH;
+                                case "idpCertAlias": return JKSHelper.IDP_ALIAS;
+                                default: return method.getDefaultValue();
+                            }
+                        });
+                ComponentContext context = Mockito.mock(ComponentContext.class);
+                when(context.getBundleContext()).thenReturn(osgiContext.bundleContext());
+                try {
+                    new AuthenticationHandlerSAML2Impl().activate(config, context);
+                    fail("An enabled handler must require an IdP entity ID");
+                } catch (IllegalStateException e) {
+                    assertTrue(e.getMessage().contains("IdP entity ID"));
+                }
+            }
+        }
+    }
+
     @Test(expected = SAML2RuntimeException.class)
     public void test_missing_idp_certificate_rejected() {
         VerifySignatureCredentials.getCredential(JKSHelper.KEYSTORE_TEST_PATH,
@@ -436,6 +602,7 @@ public class OsgiSamlTest {
     private AuthenticationHandlerSAML2Impl loginHandler(boolean encrypted) throws Exception {
         Dictionary<String, Object> props = new Hashtable<>();
         props.put("saml2SPEnabled", true);
+        props.put("saml2IDPEntityID", "https://idp.example.test");
         props.put("saml2SPEncryptAndSign", encrypted);
         props.put("jksFileLocation", JKSHelper.KEYSTORE_TEST_PATH);
         props.put("jksStorePassword", new String(JKSHelper.KEYSTORE_TEST_PASSWORD));
@@ -474,9 +641,15 @@ public class OsgiSamlTest {
 
     private Response samlResponse(AuthenticationHandlerSAML2Impl handler, Credential signingKey, boolean tampered)
             throws Exception {
+        return samlResponse(handler, signingKey, tampered, assertion -> {});
+    }
+
+    private Response samlResponse(AuthenticationHandlerSAML2Impl handler, Credential signingKey, boolean tampered,
+            Consumer<Assertion> customize) throws Exception {
         Assertion assertion = Helpers.buildSAMLObject(Assertion.class);
         assertion.setID("_assertion");
         assertion.setIssueInstant(Instant.now());
+        assertion.setIssuer(idpIssuer());
         Subject subject = Helpers.buildSAMLObject(Subject.class);
         SubjectConfirmation confirmation = Helpers.buildSAMLObject(SubjectConfirmation.class);
         confirmation.setMethod(SubjectConfirmation.METHOD_BEARER);
@@ -487,6 +660,12 @@ public class OsgiSamlTest {
         confirmation.setSubjectConfirmationData(data);
         subject.getSubjectConfirmations().add(confirmation);
         assertion.setSubject(subject);
+        Conditions conditions = Helpers.buildSAMLObject(Conditions.class);
+        conditions.setNotBefore(Instant.now().minusSeconds(60));
+        conditions.setNotOnOrAfter(Instant.now().plusSeconds(120));
+        conditions.getAudienceRestrictions().add(audienceRestriction(handler.getEntityID()));
+        assertion.setConditions(conditions);
+        customize.accept(assertion);
         if (signingKey != null) {
             Signature signature = Helpers.buildSAMLObject(Signature.class);
             signature.setSigningCredential(signingKey);
@@ -502,6 +681,9 @@ public class OsgiSamlTest {
         Response response = Helpers.buildSAMLObject(Response.class);
         response.setID("_response");
         response.setIssueInstant(Instant.now());
+        response.setIssuer(idpIssuer());
+        response.setDestination(handler.getACSURL());
+        response.setInResponseTo("_request");
         Status status = Helpers.buildSAMLObject(Status.class);
         StatusCode code = Helpers.buildSAMLObject(StatusCode.class);
         code.setValue(StatusCode.SUCCESS);
@@ -522,11 +704,30 @@ public class OsgiSamlTest {
         return response;
     }
 
+    private AudienceRestriction audienceRestriction(String entityID) {
+        AudienceRestriction restriction = Helpers.buildSAMLObject(AudienceRestriction.class);
+        Audience audience = Helpers.buildSAMLObject(Audience.class);
+        audience.setURI(entityID);
+        restriction.getAudiences().add(audience);
+        return restriction;
+    }
+
+    private Issuer idpIssuer() {
+        Issuer issuer = Helpers.buildSAMLObject(Issuer.class);
+        issuer.setValue("https://idp.example.test");
+        return issuer;
+    }
+
+    private SubjectConfirmationData confirmationData(Assertion assertion) {
+        return assertion.getSubject().getSubjectConfirmations().get(0).getSubjectConfirmationData();
+    }
+
 
     void setup_saml2handlerJKS(){
         Dictionary<String, Object> props = new Hashtable<>();
         props.put("jksFileLocation","./target/exampleSaml2.jks");
         props.put("saml2SPEnabled",true);
+        props.put("saml2IDPEntityID", "https://idp.example.test");
         props.put("saml2SPEncryptAndSign",true);
         props.put("jksStorePassword","password");
         props.put("idpCertAlias","idpCertAlias");

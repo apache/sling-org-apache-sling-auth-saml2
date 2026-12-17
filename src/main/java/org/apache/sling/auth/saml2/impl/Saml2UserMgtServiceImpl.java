@@ -51,6 +51,7 @@ public class Saml2UserMgtServiceImpl implements Saml2UserMgtService {
     private static Logger logger = LoggerFactory.getLogger(Saml2UserMgtServiceImpl.class);
     public static final String SERVICE_NAME = "Saml2UserMgtService";
     public static final String SERVICE_USER = "saml2-user-mgt";
+    private static final String DEFAULT_USER_HOME = "/home/users/saml";
 
     @Override
     public boolean setUp() {
@@ -103,15 +104,29 @@ public class Saml2UserMgtServiceImpl implements Saml2UserMgtService {
 
     @Override
     public User getOrCreateSamlUser(Saml2User user) {
-        User jackrabbitUser;
+        return getOrCreateSamlUser(user, DEFAULT_USER_HOME);
+    }
+
+    @Override
+    public User getOrCreateSamlUser(Saml2User user, String userHome) {
+        if (user == null || user.getId() == null || user.getId().isEmpty() || !validUserHome(userHome)) {
+            return null;
+        }
         try {
-            // find and return the user if it exists
             Authorizable authorizable = userManager.getAuthorizable(user.getId());
-            jackrabbitUser = (User) authorizable;
-            if(jackrabbitUser != null) {
-                return jackrabbitUser;
+            if (authorizable != null) {
+                if (!(authorizable instanceof User) || !allowedUser((User) authorizable, userHome)) {
+                    logger.warn("SAML user lookup rejected outside the permitted user scope");
+                    return null;
+                }
+                return (User) authorizable;
             }
-            jackrabbitUser = userManager.createUser(user.getId(), null);
+            Principal principal = new SimplePrincipal(user.getId());
+            User jackrabbitUser = userManager.createUser(user.getId(), null, principal, userHome);
+            if (!allowedUser(jackrabbitUser, userHome)) {
+                session.refresh(false);
+                return null;
+            }
             session.save();
             return jackrabbitUser;
         } catch (RepositoryException e) {
@@ -120,25 +135,20 @@ public class Saml2UserMgtServiceImpl implements Saml2UserMgtService {
         return null;
     }
 
-    @Override
-    public User getOrCreateSamlUser(Saml2User user, String userHome) {
-        User jackrabbitUser;
-        try {
-            // find and return the user if it exists
-            Authorizable authorizable = userManager.getAuthorizable(user.getId());
-            jackrabbitUser = (User) authorizable;
-            if(jackrabbitUser != null) {
-                return jackrabbitUser;
-            }
-            // if Saml2 User Home is configured, then create a principle
-            Principal principal = new SimplePrincipal(user.getId());
-            jackrabbitUser = userManager.createUser(user.getId(), null, principal, userHome);
-            session.save();
-            return jackrabbitUser;
-        } catch (RepositoryException e) {
-            logger.error("Could not get User", e);
+    private boolean validUserHome(String userHome) {
+        if (userHome == null || !userHome.startsWith("/") || userHome.length() == 1) {
+            return false;
         }
-        return null;
+        for (String element : userHome.substring(1).split("/", -1)) {
+            if (element.isEmpty() || ".".equals(element) || "..".equals(element)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean allowedUser(User user, String userHome) throws RepositoryException {
+        return !user.isAdmin() && !user.isSystemUser() && user.getPath().startsWith(userHome + "/");
     }
 
     @Override
