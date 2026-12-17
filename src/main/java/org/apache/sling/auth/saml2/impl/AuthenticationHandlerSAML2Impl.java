@@ -50,13 +50,16 @@ import org.opensaml.saml.saml2.binding.decoding.impl.HTTPPostDecoder;
 import org.opensaml.saml.saml2.binding.encoding.impl.HTTPRedirectDeflateEncoder;
 import org.opensaml.saml.saml2.core.Assertion;
 import org.opensaml.saml.saml2.core.Attribute;
+import org.opensaml.saml.saml2.core.AudienceRestriction;
 import org.opensaml.saml.saml2.core.AuthnRequest;
+import org.opensaml.saml.saml2.core.Conditions;
 import org.opensaml.saml.saml2.core.EncryptedAssertion;
 import org.opensaml.saml.saml2.core.Issuer;
 import org.opensaml.saml.saml2.core.NameIDPolicy;
 import org.opensaml.saml.saml2.core.NameIDType;
 import org.opensaml.saml.saml2.core.RequestAbstractType;
 import org.opensaml.saml.saml2.core.Response;
+import org.opensaml.saml.saml2.core.StatusCode;
 import org.opensaml.saml.saml2.core.SubjectConfirmation;
 import org.opensaml.saml.saml2.core.SubjectConfirmationData;
 import org.opensaml.saml.saml2.encryption.Decrypter;
@@ -154,6 +157,9 @@ public class AuthenticationHandlerSAML2Impl extends AbstractSamlHandler implemen
             if (this.getJksFileLocation().trim().isEmpty() || this.getIdpCertAlias().trim().isEmpty()) {
                 throw new IllegalStateException("An IdP signing certificate is required when SAML2 is enabled");
             }
+            if (this.getSaml2IDPEntityID() == null || this.getSaml2IDPEntityID().trim().isEmpty()) {
+                throw new IllegalStateException("An IdP entity ID is required when SAML2 is enabled");
+            }
             this.idpVerificationCert = VerifySignatureCredentials.getCredential(
                     this.getJksFileLocation(),
                     this.getJksStorePassword().toCharArray(),
@@ -238,6 +244,9 @@ public class AuthenticationHandlerSAML2Impl extends AbstractSamlHandler implemen
     private AuthenticationInfo processAssertionConsumerService(final HttpServletRequest httpServletRequest){
         doClassloading();
         MessageContext messageContext = decodeHttpPostSamlResp(httpServletRequest);
+        if (!(messageContext.getMessage() instanceof Response)) {
+            return AuthenticationInfo.FAIL_AUTH;
+        }
         Assertion assertion = null;
         boolean relayStateIsOk = validateRelayState(httpServletRequest, messageContext);
         // If relay state from request == relay state from session))
@@ -262,14 +271,15 @@ public class AuthenticationHandlerSAML2Impl extends AbstractSamlHandler implemen
                 logger.warn("SAML Assertion signature validation failed");
                 return AuthenticationInfo.FAIL_AUTH;
             }
-            if (validateSaml2Conditions(httpServletRequest, assertion)) {
+            if (validateSaml2Response(httpServletRequest, response)
+                    && validateSaml2Conditions(httpServletRequest, assertion)) {
                 logger.debug("Decrypted Assertion: ");
                 User extUser = doUserManagement(assertion);
-                return this.buildAuthInfo(extUser);
+                return extUser == null ? AuthenticationInfo.FAIL_AUTH : this.buildAuthInfo(extUser);
             }
-            logger.error("Validation of SubjectConfirmation failed");
+            logger.warn("SAML Response or Assertion validation failed");
         }
-        return null;
+        return AuthenticationInfo.FAIL_AUTH;
     }
 
     /**
@@ -505,11 +515,10 @@ public class AuthenticationHandlerSAML2Impl extends AbstractSamlHandler implemen
 
         boolean setUpOk = saml2UserMgtService.setUp();
         if (setUpOk && saml2User != null && saml2User.getId() != null) {
-            User samlUser;
-            if(Objects.nonNull(getSaml2userHome()) && !getSaml2userHome().isEmpty()){
-                samlUser = saml2UserMgtService.getOrCreateSamlUser(saml2User, this.getSaml2userHome());
-            } else {
-                samlUser = saml2UserMgtService.getOrCreateSamlUser(saml2User);
+            User samlUser = saml2UserMgtService.getOrCreateSamlUser(saml2User, this.getSaml2userHome());
+            if (samlUser == null) {
+                saml2UserMgtService.cleanUp();
+                return null;
             }
                          
             saml2UserMgtService.updateGroupMembership(saml2User);
@@ -599,32 +608,60 @@ public class AuthenticationHandlerSAML2Impl extends AbstractSamlHandler implemen
         return false;
     }
 
+    private boolean validateSaml2Response(HttpServletRequest req, Response response) {
+        String requestID = new SessionStorage(SAML2_REQUEST_ID).getString(req);
+        return requestID != null && !requestID.isEmpty()
+                && validIssuer(response.getIssuer())
+                && requestID.equals(response.getInResponseTo())
+                && getACSURL().equals(response.getDestination())
+                && response.getStatus() != null
+                && response.getStatus().getStatusCode() != null
+                && StatusCode.SUCCESS.equals(response.getStatus().getStatusCode().getValue());
+    }
+
     private boolean validateSaml2Conditions(HttpServletRequest req, Assertion assertion) {
-        final List<SubjectConfirmation> subjectConfirmations = assertion.getSubject().getSubjectConfirmations();
-        if (subjectConfirmations.isEmpty()) {
+        Instant now = Instant.now();
+        Conditions conditions = assertion.getConditions();
+        if (!validIssuer(assertion.getIssuer()) || conditions == null
+                || !validTimeInterval(conditions.getNotBefore(), conditions.getNotOnOrAfter(), now)
+                || conditions.getAudienceRestrictions().isEmpty()) {
             return false;
         }
-        final SubjectConfirmationData subjectConfirmationData = subjectConfirmations.get(0).getSubjectConfirmationData();
-        final Instant notOnOrAfter = subjectConfirmationData.getNotOnOrAfter();
-        // validate expiration
-
-        final boolean validTime = notOnOrAfter.isAfter(Instant.now());
-        if (!validTime) {
-            logger.error("SAML2 Subject Confirmation failed validation: Expired.");
+        // Each restriction must allow this SP; unsupported conditions cannot be ignored.
+        if (conditions.getConditions().stream().anyMatch(condition -> !(condition instanceof AudienceRestriction))) {
+            return false;
         }
-        // validate recipient
-        final String recipient = subjectConfirmationData.getRecipient();
-        final boolean validRecipient = recipient.equals(this.getACSURL());
-        if (!validRecipient) {
-            logger.error("SAML2 Subject Confirmation failed validation: Invalid Recipient.");
+        for (AudienceRestriction restriction : conditions.getAudienceRestrictions()) {
+            if (restriction.getAudiences().stream().noneMatch(audience -> getEntityID().equals(audience.getURI()))) {
+                return false;
+            }
         }
-        // validate In Response To (ID saved in session from authnRequest)
-        final String inResponseTo = subjectConfirmationData.getInResponseTo();
-        final String savedInResponseTo = new SessionStorage(SAML2_REQUEST_ID).getString(req);
-        boolean validID = savedInResponseTo.equals(inResponseTo);
+        String requestID = new SessionStorage(SAML2_REQUEST_ID).getString(req);
+        if (assertion.getSubject() == null || requestID == null || requestID.isEmpty()) {
+            return false;
+        }
+        for (SubjectConfirmation confirmation : assertion.getSubject().getSubjectConfirmations()) {
+            SubjectConfirmationData data = confirmation.getSubjectConfirmationData();
+            if (SubjectConfirmation.METHOD_BEARER.equals(confirmation.getMethod()) && data != null
+                    && data.getNotBefore() == null
+                    && validTimeInterval(null, data.getNotOnOrAfter(), now)
+                    && getACSURL().equals(data.getRecipient())
+                    && requestID.equals(data.getInResponseTo())) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-        // return true if subject confirmation is validated
-        return validTime && validRecipient && validID;
+    private boolean validTimeInterval(Instant notBefore, Instant notOnOrAfter, Instant now) {
+        return (notBefore == null || !notBefore.isAfter(now))
+                && notOnOrAfter != null && notOnOrAfter.isAfter(now);
+    }
+
+    private boolean validIssuer(Issuer issuer) {
+        String expectedIssuer = getSaml2IDPEntityID();
+        return expectedIssuer != null && !expectedIssuer.trim().isEmpty()
+                && issuer != null && expectedIssuer.equals(issuer.getValue());
     }
 
 

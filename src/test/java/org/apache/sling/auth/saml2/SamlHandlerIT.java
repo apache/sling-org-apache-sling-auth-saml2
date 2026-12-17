@@ -241,6 +241,7 @@ public class SamlHandlerIT extends TestSupport {
                 .put("syncAttrs", new String[]{"urn:oid:2.5.4.4=./profile/surname","urn:oid:2.5.4.42=./profile/givenName","phone=./profile/phone","urn:oid:1.2.840.113549.1.9.1=./profile/email"})
                 .put("saml2SPEnabled", true)
                 .put("saml2SPEncryptAndSign", false)
+                .put("saml2IDPEntityID", "http://localhost:8484/auth/realms/sling")
                 .put("jksFileLocation", "./src/test/resources/exampleSaml2.jks")
                 .put("jksStorePassword", "password")
                 .put("idpCertAlias", IDP_ALIAS)
@@ -257,6 +258,7 @@ public class SamlHandlerIT extends TestSupport {
                 .put("syncAttrs", new String[]{"urn:oid:2.5.4.4","urn:oid:2.5.4.42","phone","urn:oid:1.2.840.113549.1.9.1"})
                 .put("saml2SPEnabled", true)
                 .put("saml2SPEncryptAndSign", true)
+                .put("saml2IDPEntityID", "http://localhost:8484/auth/realms/sling")
                 .put("jksFileLocation", "./src/test/resources/exampleSaml2.jks")
                 .put("jksStorePassword", "password")
                 .put("idpCertAlias",IDP_ALIAS)
@@ -368,7 +370,7 @@ public class SamlHandlerIT extends TestSupport {
         assertNotNull(user);
         assertTrue(saml2UserMgtService.updateUserProperties(saml2User));
         try {
-            user.getPath().startsWith("/home/users/saml");
+            assertTrue(user.getPath().startsWith("/home/users/saml/"));
         } catch (RepositoryException e) {
             fail(e.getMessage());
         }
@@ -379,15 +381,33 @@ public class SamlHandlerIT extends TestSupport {
     public void test_createSamlUserWithHomePath(){
         saml2UserMgtService.setUp();
         Saml2User saml2User = new Saml2User();
-        saml2User.setId("example-saml");
+        saml2User.setId("example-saml-custom-home");
         User user = saml2UserMgtService.getOrCreateSamlUser(saml2User,"/home/users/mypath");
         assertNotNull(user);
         try {
-            user.getPath().startsWith("/home/users/mypath");
+            assertTrue(user.getPath().startsWith("/home/users/mypath/"));
         } catch (RepositoryException e) {
             fail(e.getMessage());
         }
         saml2UserMgtService.cleanUp();
+    }
+
+    @Test
+    public void test_existingUsersOutsideSamlHomeRejected() throws Exception {
+        Saml2User identity = new Saml2User();
+        identity.setId("outside-saml-user");
+        User existing = userManager.createUser(identity.getId(), null,
+                () -> identity.getId(), "/home/users/saml-other");
+        session.save();
+        assertTrue(saml2UserMgtService.setUp());
+        assertNull(saml2UserMgtService.getOrCreateSamlUser(identity, "/home/users/saml"));
+        identity.setId("admin");
+        assertNull(saml2UserMgtService.getOrCreateSamlUser(identity, "/home/users/saml"));
+        assertNull(saml2UserMgtService.getOrCreateSamlUser(identity));
+        identity.setId("sling-authors");
+        assertNull(saml2UserMgtService.getOrCreateSamlUser(identity, "/home/users/saml"));
+        existing.remove();
+        session.save();
     }
 
     @Test
@@ -396,6 +416,7 @@ public class SamlHandlerIT extends TestSupport {
         Saml2User saml2User = new Saml2User();
         saml2User.setId("example-saml");
         saml2User.addGroupMembership("sling-authors");
+        assertNotNull(saml2UserMgtService.getOrCreateSamlUser(saml2User));
         assertTrue(saml2UserMgtService.updateGroupMembership(saml2User));
         try {
             Authorizable user = userManager.getAuthorizable("example-saml");
@@ -445,7 +466,7 @@ public class SamlHandlerIT extends TestSupport {
         when(httpSession.getAttribute("saml2RequestID")).thenReturn("_4e68b1b1596d142f0e2aac3624c41d1b");
         when(request.getSession(false)).thenReturn(httpSession);
         when(request.getParameter("SAMLResponse")).thenReturn(base64EndSamlResp);
-        assertNull(authHandlerEnc.extractCredentials(request, response));
+        assertEquals(AuthenticationInfo.FAIL_AUTH, authHandlerEnc.extractCredentials(request, response));
         ((AuthenticationFeedbackHandler)authHandler).authenticationFailed(request,response,null);
     }
 

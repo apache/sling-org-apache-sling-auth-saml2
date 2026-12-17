@@ -32,17 +32,18 @@ public interface Saml2UserMgtService {
     boolean setUp();
 
     /**
-     * getOrCreateSamlUser(Saml2User user) will be called if userHome is not configured
-     * @param user creates the JCR user in the default /home location
-     * @return returns the existing or new JCR user
+     * Get or create a regular user under the default /home/users/saml subtree.
+     * @param user the SAML user
+     * @return the existing or new JCR user, or null if the user is outside the permitted scope
      */
     User getOrCreateSamlUser(Saml2User user);
     
     /**
-     * getOrCreateSamlUser(Saml2User user) will be called if userHome is configured
+     * Get or create a regular user under the configured subtree.
      * @param user gets or creates the JCR user in supplied userHome path
-     * @param userHome is the supplied path under which to find or create the user
-     * @return returns the existing or new JCR user
+     * @param userHome an absolute, non-root JCR path without a trailing slash
+     * @return the existing or new JCR user, or null for an invalid home path,
+     *         an existing user outside that subtree, an administrator or a system user
      */
     User getOrCreateSamlUser(Saml2User user, String userHome);
     

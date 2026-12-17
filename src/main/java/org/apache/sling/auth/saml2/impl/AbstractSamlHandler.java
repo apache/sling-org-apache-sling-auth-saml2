@@ -32,6 +32,7 @@ abstract class AbstractSamlHandler extends DefaultAuthenticationFeedbackHandler 
     private String path;
     private String saml2SessAttr;
     private String saml2IDPDestination;
+    private String saml2IDPEntityID;
     private boolean saml2SPEnabled = false;
     private boolean saml2SPEncryptAndSign = false;
     private String uidAttrName;
@@ -58,6 +59,7 @@ abstract class AbstractSamlHandler extends DefaultAuthenticationFeedbackHandler 
         this.saml2SPEnabled = config.saml2SPEnabled();
         this.saml2SPEncryptAndSign = config.saml2SPEncryptAndSign();
         this.saml2IDPDestination = config.saml2IDPDestination();
+        this.saml2IDPEntityID = config.saml2IDPEntityID();
         this.uidAttrName = config.saml2userIDAttr();
         this.samlUserHome = config.saml2userHome();
         this.groupMembershipName = config.saml2groupMembershipAttr();
@@ -91,6 +93,9 @@ abstract class AbstractSamlHandler extends DefaultAuthenticationFeedbackHandler 
     }
     String getSaml2IDPDestination() {
         return this.saml2IDPDestination;
+    }
+    String getSaml2IDPEntityID() {
+        return this.saml2IDPEntityID;
     }
     String getEntityID() {
         return this.entityID;

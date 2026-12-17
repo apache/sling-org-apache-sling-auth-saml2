@@ -20,11 +20,15 @@
 package org.apache.sling.auth.saml2.impl;
 
 import org.apache.jackrabbit.api.security.user.User;
+import org.apache.jackrabbit.api.JackrabbitSession;
+import org.apache.jackrabbit.api.security.user.Group;
+import org.apache.jackrabbit.api.security.user.UserManager;
 import org.apache.sling.api.SlingHttpServletRequest;
 import org.apache.sling.api.SlingHttpServletResponse;
 import org.apache.sling.api.resource.ResourceResolver;
 import org.apache.sling.api.resource.ResourceResolverFactory;
 import org.apache.sling.auth.core.spi.AuthenticationInfo;
+import org.apache.sling.auth.saml2.Saml2User;
 import org.hamcrest.core.StringStartsWith;
 import org.jmock.Expectations;
 import org.jmock.Mockery;
@@ -50,6 +54,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
@@ -95,6 +101,98 @@ public class AuthenticationHandlerSAML2ImplTest {
         when(resourceResolverFactory2.getServiceResourceResolver(any(HashMap.class))).thenReturn(resourceResolver);
         saml2UserMgtService2.setResolverFactory(resourceResolverFactory2);
         assertFalse(saml2UserMgtService2.setUp());
+    }
+
+    @Test
+    public void existingSamlUsersMustBeWithinConfiguredHomeTest() throws Exception {
+        UserManager manager = Mockito.mock(UserManager.class);
+        JackrabbitSession session = Mockito.mock(JackrabbitSession.class);
+        Saml2UserMgtServiceImpl service = samlUserService(manager, session);
+        Saml2User identity = new Saml2User();
+        identity.setId("existing-user");
+        User user = Mockito.mock(User.class);
+        when(manager.getAuthorizable(identity.getId())).thenReturn(user);
+        for (String path : new String[]{"/home/users/admin", "/home/users/saml-other/user",
+                "/home/users/saml", "/home/users/other/saml/user"}) {
+            when(user.getPath()).thenReturn(path);
+            assertNull(service.getOrCreateSamlUser(identity, "/home/users/saml"));
+        }
+        when(user.getPath()).thenReturn("/home/users/saml/nested/existing-user");
+        assertSame(user, service.getOrCreateSamlUser(identity, "/home/users/saml"));
+        assertSame(user, service.getOrCreateSamlUser(identity));
+        when(user.isAdmin()).thenReturn(true);
+        assertNull(service.getOrCreateSamlUser(identity, "/home/users/saml"));
+        when(user.isAdmin()).thenReturn(false);
+        when(user.isSystemUser()).thenReturn(true);
+        assertNull(service.getOrCreateSamlUser(identity, "/home/users/saml"));
+        when(manager.getAuthorizable(identity.getId())).thenReturn(Mockito.mock(Group.class));
+        assertNull(service.getOrCreateSamlUser(identity, "/home/users/saml"));
+        Mockito.verify(manager, Mockito.never()).createUser(Mockito.anyString(), Mockito.any(),
+                Mockito.any(), Mockito.anyString());
+        Mockito.verify(session, Mockito.never()).save();
+        service.cleanUp();
+    }
+
+    @Test
+    public void invalidSamlUserHomeDoesNotAccessRepositoryTest() throws Exception {
+        UserManager manager = Mockito.mock(UserManager.class);
+        JackrabbitSession session = Mockito.mock(JackrabbitSession.class);
+        Saml2UserMgtServiceImpl service = samlUserService(manager, session);
+        Saml2User identity = new Saml2User();
+        identity.setId("new-user");
+        for (String home : new String[]{null, "", "/", "saml", "/home/users/saml/",
+                "/home//users/saml", "/home/users/../saml", "/home/users/./saml"}) {
+            assertNull(service.getOrCreateSamlUser(identity, home));
+        }
+        Mockito.verifyNoInteractions(manager);
+        Mockito.verify(session, Mockito.never()).save();
+        service.cleanUp();
+    }
+
+    @Test
+    public void newSamlUsersAreCreatedAndSavedOnlyWithinHomeTest() throws Exception {
+        UserManager manager = Mockito.mock(UserManager.class);
+        JackrabbitSession session = Mockito.mock(JackrabbitSession.class);
+        Saml2UserMgtServiceImpl service = samlUserService(manager, session);
+        Saml2User identity = new Saml2User();
+        identity.setId("new-user");
+        User user = Mockito.mock(User.class);
+        when(user.getPath()).thenReturn("/home/users/custom/new-user");
+        when(manager.createUser(Mockito.eq(identity.getId()), Mockito.isNull(),
+                Mockito.any(), Mockito.eq("/home/users/custom"))).thenReturn(user);
+        assertSame(user, service.getOrCreateSamlUser(identity, "/home/users/custom"));
+        Mockito.verify(session).save();
+        service.cleanUp();
+    }
+
+    @Test
+    public void newSamlUserOutsideHomeIsNotSavedTest() throws Exception {
+        UserManager manager = Mockito.mock(UserManager.class);
+        JackrabbitSession session = Mockito.mock(JackrabbitSession.class);
+        Saml2UserMgtServiceImpl service = samlUserService(manager, session);
+        Saml2User identity = new Saml2User();
+        identity.setId("new-user");
+        User user = Mockito.mock(User.class);
+        when(user.getPath()).thenReturn("/home/users/other/new-user");
+        when(manager.createUser(Mockito.eq(identity.getId()), Mockito.isNull(),
+                Mockito.any(), Mockito.eq("/home/users/saml"))).thenReturn(user);
+        assertNull(service.getOrCreateSamlUser(identity));
+        Mockito.verify(session, Mockito.never()).save();
+        Mockito.verify(session).refresh(false);
+        service.cleanUp();
+    }
+
+    private Saml2UserMgtServiceImpl samlUserService(UserManager manager, JackrabbitSession session)
+            throws Exception {
+        ResourceResolverFactory factory = Mockito.mock(ResourceResolverFactory.class);
+        ResourceResolver resolver = Mockito.mock(ResourceResolver.class);
+        when(factory.getServiceResourceResolver(Mockito.any())).thenReturn(resolver);
+        when(resolver.adaptTo(javax.jcr.Session.class)).thenReturn(session);
+        when(session.getUserManager()).thenReturn(manager);
+        Saml2UserMgtServiceImpl service = new Saml2UserMgtServiceImpl();
+        service.setResolverFactory(factory);
+        assertTrue(service.setUp());
+        return service;
     }
 
     @Test
