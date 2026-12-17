@@ -215,10 +215,13 @@ public class OsgiSamlTest {
 
     @Test
     public void test_authn_request(){
+        Instant before = Instant.now();
         AuthnRequest authnRequest = samlHandler.buildAuthnRequest();
+        Instant after = Instant.now();
         assertNotNull(authnRequest);
         assertEquals(samlHandler.getSaml2IDPDestination(), authnRequest.getDestination());
-        assertTrue(authnRequest.getIssueInstant().isBefore(Instant.now()));
+        assertFalse(authnRequest.getIssueInstant().isBefore(before));
+        assertFalse(authnRequest.getIssueInstant().isAfter(after));
         assertEquals(SAMLConstants.SAML2_POST_BINDING_URI, authnRequest.getProtocolBinding());
         assertEquals(samlHandler.getACSURL(), authnRequest.getAssertionConsumerServiceURL());
         assertTrue(authnRequest.getID().length()==33);
