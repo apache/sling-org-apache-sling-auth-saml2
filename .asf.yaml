@@ -1,6 +1,5 @@
 github:
-  description: "An OSGi bundle that provides a SAML2 Web Profile Service Provider\
-    \ Authentication for Apache Sling"
+  description: "An OSGi bundle that provides a SAML2 Web Profile Service Provider Authentication for Apache Sling"
   labels:
   - "sling"
   - "java"
@@ -16,6 +15,8 @@ github:
     del_branch_on_merge: true
   protected_branches:
     master: {}
+  features:
+    issues: true
 notifications:
   jira_options: "link"
   pullrequests_bot_sonarcloud: "commits@sling.apache.org"
