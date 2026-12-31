@@ -321,7 +321,7 @@ which is licensed under the Apache-2.0 license.
     <dependency>
       <groupId>com.google.guava</groupId>
       <artifactId>guava</artifactId>
-      <version>30.1.1-jre</version>
+      <version>33.7.2-jre</version>
     </dependency>
     <dependency>
       <groupId>org.checkerframework</groupId>
